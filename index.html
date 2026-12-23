@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build Your Own LED</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    max-width: 480px;
+    margin: 0 auto;
+    padding: 16px;
+    font: 16px/1.4 Arial, sans-serif;
+    color: black;
+    background: white;
+  }
+  h1, h2 { color: #0A5CA8; line-height: 1.2; }
+  h1 { font-size: 28px; margin: 0 0 4px; }
+  h2 { font-size: 18px; margin: 12px 0 8px; }
+  p  { margin: 0; }
+  #idea { font-size: min(16px, 3.9vw); } /* shrinks to stay on one line on small phones */
+
+  /* Buttons: four equal columns in each row */
+  .row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  button {
+    min-height: 64px;
+    padding: 4px 0;
+    font: bold 16px/1.2 Arial, sans-serif;
+    color: black;
+    background: white;
+    border: 2px solid black;
+    border-radius: 8px;
+    cursor: pointer;
+    touch-action: manipulation; /* no zoom on a quick double tap */
+  }
+  button:disabled { color: #666; background: #eee; border: 2px dashed #999; cursor: default; }
+  button.selected { color: black; background: #FFC914; border: 2px solid black; }
+
+  .hint { min-height: 20px; margin-top: 4px; font-size: 14px; } /* keeps its space when empty */
+
+  /* The LED on its black panel */
+  #panel {
+    margin-top: 8px;
+    padding: 32px 12px 12px;
+    text-align: center;
+    color: white;
+    background: black;
+    border-radius: 8px;
+  }
+  #led { width: 150px; height: 150px; margin: 0 auto 24px; border-radius: 50%; background: #333; }
+  #label { min-height: 23px; }
+
+  /* The result card */
+  #card { margin-top: 12px; padding: 12px 16px; border: 2px solid black; border-radius: 8px; }
+  #card h2 { margin: 0 0 4px; font-size: 24px; }
+
+  footer { margin-top: 24px; font-size: 12px; color: #444; }
+</style>
+</head>
+<body>
+
+<h1>Build Your Own LED</h1>
+<p id="idea">Bigger atoms → smaller band gap → redder light.</p>
+
+<h2>Pick a group 13 element</h2>
+<div class="row" id="row13">
+  <button>Al</button>
+  <button>Ga</button>
+  <button>In</button>
+  <button>In + Ga (mix)</button>
+</div>
+<p class="hint" id="hint13" aria-live="polite"></p>
+
+<h2>Pick a group 15 element</h2>
+<div class="row" id="row15">
+  <button>N</button>
+  <button>P</button>
+  <button>As</button>
+  <button>P + As (mix)</button>
+</div>
+<p class="hint" id="hint15" aria-live="polite"></p>
+
+<div aria-live="polite">
+  <div id="panel">
+    <div id="led"></div>
+    <p id="label">Pick one from each row</p>
+  </div>
+  <div id="card" hidden></div>
+</div>
+
+<footer>Values rounded. Sources: Nobel Prize in Physics 2014 Scientific Background; Alam et al., Scientific Reports (2020); Holonyak &amp; Bevacqua (1962); Nakamura, Nobel Lecture (2014); Ioffe Institute semiconductor database; Lorenz et al., Solid State Communications (1970).</footer>
+
+<script>
+// 1. THE DATA. Each key is "group 13 button | group 15 button".
+//    Compounds have either a band gap (eV) or a wavelength (nm).
+//    Band gaps are in quotes so that "6.0" is not shortened to 6.
+//    brightness is only needed for a weak LED: 0.4 means 40%.
+const compounds = {
+  "Al|N":  { name: "AlN",  bandGap: "6.0",   result: "ultraviolet, invisible" },
+  "Al|P":  { name: "AlP",  bandGap: "2.45",  result: "green; glows weakly (indirect band gap)", brightness: 0.4 },
+  "Al|As": { name: "AlAs", bandGap: "2.16",  result: "yellow-green; glows weakly (indirect band gap)", brightness: 0.4 },
+  "Ga|N":  { name: "GaN",  bandGap: "3.4",   result: "ultraviolet, invisible" },
+  "Ga|P":  { name: "GaP",  bandGap: "2.2",   result: "yellow-green; glows weakly (indirect band gap)", brightness: 0.4 },
+  "Ga|As": { name: "GaAs", bandGap: "1.4",   result: "infrared, invisible" },
+  "In|N":  { name: "InN",  bandGap: "0.65",  result: "infrared, invisible" },
+  "In|P":  { name: "InP",  bandGap: "1.344", result: "infrared, invisible" },
+  "In|As": { name: "InAs", bandGap: "0.354", result: "infrared, invisible" },
+  "In + Ga (mix)|N": { name: "InGaN", wavelength: 450, result: "blue, 450 nm: the Nobel Prize blue LED" },
+  "Ga|P + As (mix)": { name: "GaAsP", wavelength: 710, result: "red, 710 nm: early red LEDs" }
+};
+
+// Each mix pairs with only one element in the other row
+const onlyPartner = {
+  "In + Ga (mix)": "N",
+  "P + As (mix)": "Ga"
+};
+
+// 2. THE LIMITS OF VISIBLE LIGHT (nm).
+const VISIBLE_MIN = 380;
+const VISIBLE_MAX = 750;
+
+// 3. WHAT THE VISITOR HAS PICKED
+let pick13 = "";
+let pick15 = "";
+
+const buttons13 = document.querySelectorAll("#row13 button");
+const buttons15 = document.querySelectorAll("#row15 button");
+const led = document.getElementById("led");
+const label = document.getElementById("label");
+const card = document.getElementById("card");
+
+// If the visitor taps a mix, forget a pick in the other row that can't pair with it
+for (const button of buttons13) {
+  button.onclick = function () {
+    pick13 = button.textContent;
+    if (onlyPartner[pick13] && onlyPartner[pick13] !== pick15) pick15 = "";
+    update();
+  };
+}
+for (const button of buttons15) {
+  button.onclick = function () {
+    pick15 = button.textContent;
+    if (onlyPartner[pick15] && onlyPartner[pick15] !== pick13) pick13 = "";
+    update();
+  };
+}
+
+// 4. REDRAW THE PAGE after every tap
+function update() {
+  updateRow(buttons13, pick13, onlyPartner[pick15]);
+  updateRow(buttons15, pick15, onlyPartner[pick13]);
+  showHint("hint13", onlyPartner[pick13]);
+  showHint("hint15", onlyPartner[pick15]);
+
+  const compound = compounds[pick13 + "|" + pick15];
+  card.hidden = !compound;
+
+  if (compound) {
+    showCompound(compound);
+  } else {
+    lightLed("#333", "none", "Pick one from each row");
+  }
+}
+
+// Yellow = selected. If the other row has a mix, only its partner can be tapped.
+function updateRow(buttons, pick, partner) {
+  for (const button of buttons) {
+    const isSelected = button.textContent === pick;
+    button.classList.toggle("selected", isSelected);
+    button.setAttribute("aria-pressed", isSelected); // for screen readers
+    button.disabled = Boolean(partner) && button.textContent !== partner;
+  }
+}
+
+function showHint(id, partner) {
+  document.getElementById(id).textContent = partner ? "This mix only pairs with " + partner : "";
+}
+
+function showCompound(compound) {
+  let wavelength = compound.wavelength;
+  let details = "<p>Wavelength: " + wavelength + " nm</p>";
+
+  // If there is a band gap, work out the wavelength and show the sum
+  if (compound.bandGap) {
+    wavelength = Math.round(1240 / Number(compound.bandGap));
+    details = "<p>Band gap: " + compound.bandGap + " eV</p>" +
+              "<p>Wavelength: 1240 ÷ " + compound.bandGap + " ≈ " + wavelength + " nm</p>";
+  }
+
+  card.innerHTML = "<h2>" + compound.name + "</h2>" + details +
+                   "<p><b>" + compound.result + "</b></p>";
+
+  if (wavelength < VISIBLE_MIN) {
+    lightLed("#2a0845", "0 0 24px #4b1080", "ultraviolet: your eyes can't see it");
+  } else if (wavelength > VISIBLE_MAX) {
+    lightLed("#3a0000", "0 0 24px #600000", "infrared: your eyes can't see it");
+  } else {
+    const colour = wavelengthToColour(wavelength);
+    lightLed(colour, "0 0 40px " + colour, "", compound.brightness);
+  }
+}
+
+// brightness is 1 (full) unless another value is given
+function lightLed(colour, glow, text, brightness = 1) {
+  led.style.background = colour;
+  led.style.boxShadow = glow;
+  led.style.opacity = brightness; // see-through on black looks dimmer
+  label.textContent = text;
+}
+
+// 5. TURN A WAVELENGTH (nm) INTO A SCREEN COLOUR
+//    Each line fades from one colour of the rainbow to the next.
+function wavelengthToColour(nm) {
+  let r = 0, g = 0, b = 0; // red, green, blue: each from 0 to 1
+  if (nm < 440)      { r = (440 - nm) / 60; b = 1; }  // violet to blue
+  else if (nm < 490) { g = (nm - 440) / 50; b = 1; }  // blue to cyan
+  else if (nm < 510) { g = 1; b = (510 - nm) / 20; }  // cyan to green
+  else if (nm < 580) { r = (nm - 510) / 70; g = 1; }  // green to yellow
+  else if (nm < 645) { r = 1; g = (645 - nm) / 65; }  // yellow to red
+  else               { r = 1; }                       // red
+  return "rgb(" + r * 255 + ", " + g * 255 + ", " + b * 255 + ")";
+}
+</script>
+</body>
+</html>
